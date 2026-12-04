@@ -8,6 +8,406 @@ document.addEventListener('DOMContentLoaded', () => {
     lucide.createIcons();
   }
 
+  // =========================================================================
+  // ДИНАМИЧЕСКИЙ ФОТО-ФОН ОКРУЖЕНИЯ (БИШКЕК: ДЕНЬ, ЗАКАТ, НОЧЬ, СМОГ)
+  // =========================================================================
+
+  // ============================================================
+  // ТАЗА АБА — АВТОМАТИЧЕСКАЯ СМЕНА ФОНА
+  // Реальная погода + время суток + сезон
+  // Бишкек, Кыргызстан
+  // ============================================================
+
+  const BG_TIMEZONE = 'Asia/Bishkek';
+
+  const BG_WEATHER_URL =
+    'https://api.open-meteo.com/v1/forecast' +
+    '?latitude=42.8746&longitude=74.5698' +
+    '&current=temperature_2m,weather_code,is_day,precipitation,rain,snowfall' +
+    '&daily=sunrise,sunset' +
+    '&forecast_days=1&timezone=Asia%2FBishkek';
+
+  const BG_WEATHER_REFRESH_MS = 15 * 60 * 1000;
+
+  const BG_META = {
+    day:    { icon: '☀️', label: 'День' },
+    sunset: { icon: '🌅', label: 'Закат' },
+    night:  { icon: '🌙', label: 'Ночь' },
+    smog:   { icon: '🌫️', label: 'Туман / дымка' },
+    rain:   { icon: '🌧️', label: 'Дождь' },
+    snow:   { icon: '❄️', label: 'Снег' },
+    heat:   { icon: '🔥', label: 'Жара' }
+  };
+
+// Всегда запускаем автоматический фон
+let currentBgMode = 'auto';
+
+try {
+  localStorage.removeItem('taza_bg_mode');
+} catch (e) {
+  console.warn('Настройки фона недоступны');
+}
+  let bgWeather = null;
+  let bgWeatherLastFetch = 0;
+  let bgWeatherRequestActive = false;
+
+  // Получение времени Бишкека
+  function getBishkekDateParts() {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: BG_TIMEZONE,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23'
+      }).formatToParts(new Date());
+
+      const values = Object.fromEntries(
+        parts.map(({ type, value }) => [type, value])
+      );
+
+      return {
+        month: Number(values.month),
+        hour: Number(values.hour),
+        minute: Number(values.minute)
+      };
+
+    } catch (e) {
+      const bishkek = new Date(Date.now() + 6 * 3600000);
+
+      return {
+        month: bishkek.getUTCMonth() + 1,
+        hour: bishkek.getUTCHours(),
+        minute: bishkek.getUTCMinutes()
+      };
+    }
+  }
+
+  // Преобразование времени восхода и заката в минуты
+  function weatherTimeToMinutes(isoLocalString) {
+    if (typeof isoLocalString !== 'string') return null;
+
+    const match = isoLocalString.match(/T(\d{2}):(\d{2})/);
+
+    return match
+      ? Number(match[1]) * 60 + Number(match[2])
+      : null;
+  }
+
+  // Определение фона автоматически
+  function getAutoBgType() {
+    const { month, hour, minute } = getBishkekDateParts();
+
+    const nowMinutes = hour * 60 + minute;
+
+    const isWinter = month === 12 || month <= 2;
+    const isSummer = month >= 6 && month <= 8;
+
+    const w = bgWeather?.current;
+
+    // При наличии данных реальной погоды
+    if (w) {
+      const code = Number(w.weather_code);
+      const temp = Number(w.temperature_2m);
+
+      // WMO-коды снегопада
+      const snowing =
+        (code >= 71 && code <= 77) ||
+        code === 85 ||
+        code === 86 ||
+        Number(w.snowfall) > 0;
+
+      // WMO-коды дождя и грозы
+      const raining =
+        (code >= 51 && code <= 67) ||
+        (code >= 80 && code <= 82) ||
+        (code >= 95 && code <= 99) ||
+        Number(w.rain) > 0;
+
+      // Снег имеет приоритет
+      if (snowing) return 'snow';
+
+      // Дождь
+      if (raining) return 'rain';
+
+      // Туман (фото смога используется как атмосферный фон)
+      if (code === 45 || code === 48) {
+        return 'smog';
+      }
+
+      // Летняя жара
+      if (
+        isSummer &&
+        Number.isFinite(temp) &&
+        temp >= 32 &&
+        Number(w.is_day) === 1
+      ) {
+        return 'heat';
+      }
+
+      // Реальное время заката
+      const sunset = weatherTimeToMinutes(
+        bgWeather?.daily?.sunset?.[0]
+      );
+
+      const sunrise = weatherTimeToMinutes(
+        bgWeather?.daily?.sunrise?.[0]
+      );
+
+      if (
+        sunset !== null &&
+        nowMinutes >= sunset - 45 &&
+        nowMinutes <= sunset + 40
+      ) {
+        return 'sunset';
+      }
+
+      // Восход солнца
+      if (
+        sunrise !== null &&
+        nowMinutes >= sunrise - 20 &&
+        nowMinutes < sunrise + 20
+      ) {
+        return 'day';
+      }
+
+      // День или ночь из погодного API
+      return Number(w.is_day) === 1 ? 'day' : 'night';
+    }
+
+    // Резервный режим, если погодный API недоступен
+
+    if (isWinter) {
+      if (hour >= 17 && hour < 19) return 'sunset';
+      return hour >= 8 && hour < 17 ? 'day' : 'night';
+    }
+
+    if (isSummer) {
+      if (hour >= 19 && hour < 21) return 'sunset';
+      return hour >= 6 && hour < 19 ? 'day' : 'night';
+    }
+
+    if (hour >= 18 && hour < 20) return 'sunset';
+
+    return hour >= 7 && hour < 18 ? 'day' : 'night';
+  }
+
+  // Применение фоновой фотографии
+  function updateAtmosphereBackground() {
+    const activeType =
+      currentBgMode === 'auto'
+        ? getAutoBgType()
+        : currentBgMode;
+
+    const ids = {
+      day: 'bgSlideDay',
+      sunset: 'bgSlideSunset',
+      night: 'bgSlideNight',
+      smog: 'bgSlideSmog',
+      rain: 'bgSlideRain',
+      snow: 'bgSlideSnow',
+      heat: 'bgSlideHeat'
+    };
+
+    for (const [type, id] of Object.entries(ids)) {
+      document.getElementById(id)?.classList.toggle(
+        'active',
+        type === activeType
+      );
+    }
+
+    const modeMeta = BG_META[activeType] || BG_META.day;
+
+    const iconEl = document.getElementById('bgModeIcon');
+    const labelEl = document.getElementById('bgModeLabel');
+
+    if (iconEl) {
+      iconEl.textContent = modeMeta.icon;
+    }
+
+    if (labelEl) {
+      labelEl.textContent =
+        currentBgMode === 'auto'
+          ? `Авто (${modeMeta.label})`
+          : modeMeta.label;
+    }
+
+    document.querySelectorAll('.bg-option').forEach(opt => {
+      opt.classList.toggle(
+        'active',
+        opt.dataset.bg === currentBgMode
+      );
+    });
+
+    document.querySelectorAll(
+      '.mobile-bg-switcher .mbs-btn'
+    ).forEach(btn => {
+      btn.classList.toggle(
+        'active',
+        btn.dataset.bg === currentBgMode
+      );
+    });
+
+    const btn = document.getElementById('bgModeBtn');
+
+    if (btn) {
+      const source = bgWeather
+        ? 'Open-Meteo (Бишкек)'
+        : 'резервный режим по времени';
+
+      btn.title = currentBgMode === 'auto'
+        ? `Автофон: ${modeMeta.label}. Источник: ${source}.`
+        : `Ручной фон: ${modeMeta.label}.`;
+    }
+  }
+
+  // Получение реальной погоды
+  async function refreshBishkekWeather(force = false) {
+    if (bgWeatherRequestActive) return;
+
+    if (
+      !force &&
+      Date.now() - bgWeatherLastFetch < BG_WEATHER_REFRESH_MS
+    ) {
+      return;
+    }
+
+    bgWeatherRequestActive = true;
+    bgWeatherLastFetch = Date.now();
+
+    const controller = new AbortController();
+
+    const timeout = setTimeout(() => {
+      controller.abort();
+    }, 10000);
+
+    try {
+      const response = await fetch(BG_WEATHER_URL, {
+        signal: controller.signal,
+        cache: 'no-store'
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      if (
+        !data?.current ||
+        !Number.isFinite(Number(data.current.weather_code))
+      ) {
+        throw new Error('Некорректный ответ погодного API');
+      }
+
+      bgWeather = data;
+
+      console.info(
+        'ТАЗА АБА: получена погода Бишкека',
+        data.current
+      );
+
+    } catch (error) {
+      console.warn(
+        'ТАЗА АБА: погодный API недоступен:',
+        error.message
+      );
+
+    } finally {
+      clearTimeout(timeout);
+      bgWeatherRequestActive = false;
+      updateAtmosphereBackground();
+    }
+  }
+
+  // Ручной и автоматический выбор
+  function setBgMode(mode) {
+    if (
+      mode !== 'auto' &&
+      !Object.prototype.hasOwnProperty.call(BG_META, mode)
+    ) {
+      return;
+    }
+
+    currentBgMode = mode;
+
+   
+    updateAtmosphereBackground();
+
+    if (mode === 'auto') {
+      refreshBishkekWeather();
+    }
+  }
+
+  // Управление меню фонов
+  const bgModeBtn = document.getElementById('bgModeBtn');
+  const bgModeMenu = document.getElementById('bgModeMenu');
+  const bgModeDropdown = document.getElementById('bgModeDropdown');
+
+  bgModeBtn?.addEventListener('click', e => {
+    e.stopPropagation();
+
+    bgModeDropdown?.classList.toggle('open');
+    bgModeMenu?.classList.toggle('show');
+  });
+
+  document.addEventListener('click', e => {
+    if (!bgModeDropdown?.contains(e.target)) {
+      bgModeDropdown?.classList.remove('open');
+      bgModeMenu?.classList.remove('show');
+    }
+  });
+
+  // Кнопки на компьютере
+  document.querySelectorAll('.bg-option').forEach(opt => {
+    opt.addEventListener('click', () => {
+      const mode = opt.dataset.bg;
+
+      setBgMode(mode);
+
+      bgModeDropdown?.classList.remove('open');
+      bgModeMenu?.classList.remove('show');
+
+      const name =
+        opt.querySelector('strong')?.textContent || mode;
+
+      if (typeof window.showToast === 'function') {
+        window.showToast(`✓ Атмосферный фон: ${name}`);
+      }
+    });
+  });
+
+  // Кнопки на телефоне
+  document.querySelectorAll(
+    '.mobile-bg-switcher .mbs-btn'
+  ).forEach(btn => {
+    btn.addEventListener('click', () => {
+      setBgMode(btn.dataset.bg);
+
+      if (typeof window.showToast === 'function') {
+        window.showToast(
+          `✓ Фон изменён: ${btn.textContent.trim()}`
+        );
+      }
+    });
+  });
+
+  // Запуск автоматического режима
+  updateAtmosphereBackground();
+
+  // Получаем данные погоды
+  refreshBishkekWeather();
+
+  // Проверяем время каждую минуту
+  setInterval(updateAtmosphereBackground, 60 * 1000);
+
+  // Обновляем реальную погоду каждые 15 минут
+  setInterval(refreshBishkekWeather, BG_WEATHER_REFRESH_MS);
+
+
+
   // -----------------------------------------------------------------------
   // 1. ДАННЫЕ ПО 4 РАЙОНАМ БИШКЕКА (Слайд 05 и 06)
   // -----------------------------------------------------------------------
@@ -394,6 +794,37 @@ document.addEventListener('DOMContentLoaded', () => {
     heroPill.style.background = avgInfo.bg;
     heroPill.style.color = avgInfo.color;
 
+    // 1. Главный экран: чёткий совет на сегодня (проветривать можно / лучше закрыть окна / нужна маска)
+    const verdictBadge = document.getElementById('heroVerdictHighlight');
+    const heroAdviceText = document.getElementById('heroAdviceText');
+    if (verdictBadge) {
+      if (avgAqi <= 50) {
+        verdictBadge.textContent = '🪟 Проветривать можно 24/7 • 😷 Маска не нужна';
+        verdictBadge.style.background = 'rgba(16, 185, 129, 0.18)';
+        verdictBadge.style.borderColor = '#10b981';
+        verdictBadge.style.color = '#34d399';
+        if (heroAdviceText) heroAdviceText.textContent = 'Чистый воздух по всему городу! Идеальное время для проветривания дома и прогулок на свежем воздухе.';
+      } else if (avgAqi <= 100) {
+        verdictBadge.textContent = '🪟 Проветривать можно днём • 😷 Маска не нужна';
+        verdictBadge.style.background = 'rgba(245, 158, 11, 0.16)';
+        verdictBadge.style.borderColor = '#f59e0b';
+        verdictBadge.style.color = '#fbbf24';
+        if (heroAdviceText) heroAdviceText.textContent = 'Воздух допустимый для большинства жителей. Чувствительным группам рекомендуется сократить длительные нагрузки вдоль крупных магистралей.';
+      } else if (avgAqi <= 150) {
+        verdictBadge.textContent = '🪟 Лучше закрыть окна вечером • 😷 Чувствительным — маска';
+        verdictBadge.style.background = 'rgba(249, 115, 22, 0.18)';
+        verdictBadge.style.borderColor = '#f97316';
+        verdictBadge.style.color = '#fb923c';
+        if (heroAdviceText) heroAdviceText.textContent = 'Повышенная запылённость и дымка. Проветривайте только с 12:00 до 15:00, детям и астматикам лучше ограничить прогулки у дорог.';
+      } else {
+        verdictBadge.textContent = '🚫 Лучше закрыть окна! • 😷 Нужна маска FFP2 / KN95';
+        verdictBadge.style.background = 'rgba(239, 68, 68, 0.22)';
+        verdictBadge.style.borderColor = '#ef4444';
+        verdictBadge.style.color = '#f87171';
+        if (heroAdviceText) heroAdviceText.textContent = 'Внимание: густой зимний смог! Плотно закройте окна, включите очиститель воздуха, а при выходе на улицу обязательно надевайте респиратор FFP2.';
+      }
+    }
+
     const ringProgress = document.getElementById('heroRingProgress');
     const maxCircumference = 314;
     const pct = Math.min(avgAqi / 250, 1);
@@ -508,6 +939,7 @@ document.addEventListener('DOMContentLoaded', () => {
       btn.classList.add('active');
       currentSeason = btn.dataset.season;
       updateAirDashboard();
+      updateAtmosphereBackground();
     });
   });
 
@@ -738,6 +1170,12 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    const bishkekHour = (new Date().getUTCHours() + 6) % 24;
+    const isNowOpen = bishkekHour >= 9 && bishkekHour < 18;
+    const statusBadgeHtml = isNowOpen
+      ? `<span class="ac-status-badge ac-status-open">● Открыто сейчас</span>`
+      : `<span class="ac-status-badge ac-status-closed">○ Закрыто сейчас</span>`;
+
     grid.innerHTML = filtered
       .map(
         (item) => `
@@ -745,7 +1183,10 @@ document.addEventListener('DOMContentLoaded', () => {
         <div>
           <div class="ac-top">
             <span class="ac-cat-badge cat-${item.category}">↻ ${item.catName}</span>
-            <span class="ac-verified">✓ Проверено</span>
+            <div style="display:flex; align-items:center; gap:6px;">
+              ${statusBadgeHtml}
+              <span class="ac-verified">✓ Проверено</span>
+            </div>
           </div>
           <h4 class="ac-title">${item.title}</h4>
           <div class="ac-meta-list">
@@ -759,17 +1200,46 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
             <div class="ac-meta-item">
               <span>📞</span>
-              <span class="mono">${item.phone}</span>
+              <a href="tel:${item.phone.replace(/[^0-9+]/g, '')}" class="mono" style="color:var(--accent-emerald); text-decoration:none;">${item.phone}</a>
             </div>
           </div>
         </div>
-        <div class="ac-conditions">
-          <strong>Условия приёма:</strong> ${item.conditions}
+        <div>
+          <div class="ac-conditions">
+            <strong>Условия приёма:</strong> ${item.conditions}
+          </div>
+          <div class="ac-actions-row">
+            <a href="https://2gis.kg/bishkek/search/${encodeURIComponent(item.address)}" target="_blank" rel="noopener noreferrer" class="btn-card-action btn-2gis" title="Открыть в 2GIS Бишкек">
+              <i data-lucide="map-pin"></i> <span>2GIS Маршрут</span>
+            </a>
+            <button type="button" class="btn-card-action btn-copy-addr" data-addr="${item.address}" title="Скопировать точный адрес">
+              <i data-lucide="copy"></i> <span>Скопировать</span>
+            </button>
+          </div>
         </div>
       </article>
     `
       )
       .join('');
+
+    grid.querySelectorAll('.btn-copy-addr').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const addr = btn.dataset.addr;
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(addr).then(() => {
+            showToast(`✓ Адрес «${addr}» скопирован!`);
+          }).catch(() => {
+            showToast(`✓ Адрес: ${addr}`);
+          });
+        } else {
+          showToast(`✓ Адрес: ${addr}`);
+        }
+      });
+    });
+
+    if (window.lucide) {
+      lucide.createIcons();
+    }
   }
 
   document.querySelectorAll('#recyclingCategoryTabs .rec-cat-card').forEach((btn) => {
@@ -1125,6 +1595,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
     renderGreenCatalog();
   });
+
+  // Dynamic Tree CO2 Impact Calculator Listener
+  const propCountInput = document.getElementById('propCount');
+  function updateTreeImpact() {
+    const count = parseInt(propCountInput?.value) || 0;
+    const co2 = count * 22;
+    const oxygen = count * 2;
+    const dust = count * 30;
+    const calcText = document.getElementById('treeCalcText');
+    if (calcText) {
+      calcText.innerHTML = `<strong>${count} саженцев:</strong> поглотят ~${co2} кг CO2 в год, задержат до ${dust} кг уличной пыли и обеспечат кислородом ~${oxygen} чел.`;
+    }
+  }
+  propCountInput?.addEventListener('input', updateTreeImpact);
 
   // -----------------------------------------------------------------------
   // 5. РАЗДЕЛ «ОБРАЗОВАТЕЛЬНЫЙ КОНТЕНТ» И ТЕСТ (Слайд 10)
@@ -1527,4 +2011,1507 @@ document.addEventListener('DOMContentLoaded', () => {
   renderGreenCatalog();
   renderEduArticle();
   renderQuiz();
+
+  // =========================================================================
+  // 7. ГЕЙМИФИКАЦИЯ, ИГРА «СОРТИРОВКА», СИМУЛЯТОР ПОЧВЫ, КАЛЬКУЛЯТОР И ПРОГРЕСС
+  // =========================================================================
+
+  // --- А) ПРОГРЕСС ИГРОКА (Уровни, значки, счётчик «ты спас X деревьев») ---
+  const defaultEcoProgress = {
+    xp: 25,
+    treesSaved: 1.0,
+    waterSaved: 1200,
+    sorterPoints: 0,
+    soilChecked: 0,
+    badges: {
+      first: true,
+      sorter: false,
+      soil: false,
+      forest: false
+    }
+  };
+
+  let ecoProgress = defaultEcoProgress;
+  try {
+    const saved = JSON.parse(localStorage.getItem('taza_aba_eco_progress'));
+    if (saved && typeof saved.xp === 'number') {
+      ecoProgress = { ...defaultEcoProgress, ...saved, badges: { ...defaultEcoProgress.badges, ...(saved.badges || {}) } };
+    }
+  } catch (e) {}
+
+  function saveAndRenderProgress() {
+    try {
+      localStorage.setItem('taza_aba_eco_progress', JSON.stringify(ecoProgress));
+    } catch (e) {}
+
+    const level = Math.floor(ecoProgress.xp / 100) + 1;
+    const xpInLevel = ecoProgress.xp % 100;
+    const rankNames = [
+      'Эко-Новичок',
+      'Эко-Волонтёр Бишкека',
+      'Защитник Ала-Тоо',
+      'Мастер Чистого Города',
+      'Легенда Таза Аба'
+    ];
+    const rank = rankNames[Math.min(level - 1, rankNames.length - 1)];
+
+    const lvlEl = document.getElementById('epbLevelBadge');
+    const treesEl = document.getElementById('epbTreesSaved');
+    const waterEl = document.getElementById('epbWaterSaved');
+    const xpFill = document.getElementById('epbXpFill');
+    const xpTxt = document.getElementById('epbXpText');
+    const avatarEl = document.getElementById('epbAvatarEmoji');
+
+    if (lvlEl) lvlEl.textContent = `Уровень ${level} • ${rank}`;
+    if (treesEl) treesEl.textContent = ecoProgress.treesSaved.toFixed(1);
+    if (waterEl) waterEl.textContent = Math.round(ecoProgress.waterSaved).toLocaleString('ru-RU');
+    if (xpFill) xpFill.style.width = `${xpInLevel}%`;
+    if (xpTxt) xpTxt.textContent = `Опыт: ${xpInLevel} / 100 XP до уровня ${level + 1} (Всего: ${ecoProgress.xp} XP)`;
+    if (avatarEl) {
+      avatarEl.textContent = level >= 4 ? '🦅' : level >= 3 ? '🌳' : level >= 2 ? '🌿' : '🌱';
+    }
+
+    // Проверка открытия значков
+    if (ecoProgress.sorterPoints >= 45) ecoProgress.badges.sorter = true;
+    if (ecoProgress.soilChecked >= 2) ecoProgress.badges.soil = true;
+    if (ecoProgress.treesSaved >= 5.0) ecoProgress.badges.forest = true;
+
+    document.getElementById('badgeSorter')?.classList.toggle('unlocked', !!ecoProgress.badges.sorter);
+    document.getElementById('badgeSoil')?.classList.toggle('unlocked', !!ecoProgress.badges.soil);
+    document.getElementById('badgeForest')?.classList.toggle('unlocked', !!ecoProgress.badges.forest);
+  }
+
+  function addEcoReward(xpAdd, treesAdd = 0, waterAdd = 0) {
+    ecoProgress.xp += xpAdd;
+    ecoProgress.treesSaved = +(ecoProgress.treesSaved + treesAdd).toFixed(2);
+    ecoProgress.waterSaved += waterAdd;
+    saveAndRenderProgress();
+  }
+
+  // --- Б) ПЕРЕКЛЮЧЕНИЕ 4 ВКЛАДОК РАЗДЕЛА 05 ---
+  document.querySelectorAll('#eduGameModeTabs .egm-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('#eduGameModeTabs .egm-tab').forEach((t) => t.classList.remove('active'));
+      tab.classList.add('active');
+      const mode = tab.dataset.emode;
+      ['catcher', 'soil', 'paper', 'library'].forEach((m) => {
+        const pane = document.getElementById(`pane-${m}`);
+        if (pane) {
+          pane.hidden = m !== mode;
+          pane.classList.toggle('active', m === mode);
+        }
+      });
+    });
+  });
+
+  // --- В) СВЯЗЬ С КАТАЛОГОМ: «СДАТЬ ЭТО В РЕАЛЬНОСТИ» ---
+  function jumpToRealCatalog(categoryKey) {
+    if (categoryKey === 'hazard') {
+      document.getElementById('hazardous')?.scrollIntoView({ behavior: 'smooth' });
+      if (typeof window.showToast === 'function') {
+        window.showToast('📍 Открыт каталог спецпунктов приёма опасных отходов в Бишкеке!');
+      }
+      return;
+    }
+
+    const catToSelect = categoryKey === 'glass_metal' ? 'glass' : categoryKey || 'all';
+    selectedRecCat = catToSelect;
+    document.querySelectorAll('#recyclingCategoryTabs .rec-cat-card').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cat === catToSelect);
+    });
+    renderRecyclingCards();
+    document.getElementById('recycling')?.scrollIntoView({ behavior: 'smooth' });
+    if (typeof window.showToast === 'function') {
+      window.showToast('📍 Открыты ближайшие проверенные пункты приёма в Бишкеке!');
+    }
+  }
+
+  document.getElementById('cgGoToCatalogBtn')?.addEventListener('click', (e) => {
+    const cat = e.currentTarget.dataset.cat || 'plastic';
+    jumpToRealCatalog(cat);
+  });
+
+  document.getElementById('soilGoToCatalogBtn')?.addEventListener('click', (e) => {
+    const cat = e.currentTarget.dataset.cat || 'plastic';
+    jumpToRealCatalog(cat);
+  });
+
+  document.getElementById('paperGoToCatalogBtn')?.addEventListener('click', () => {
+    jumpToRealCatalog('paper');
+  });
+
+  // --- Г) ИГРА «СОРТИРОВКА» С ПЕРСОНАЖЕМ И ПАДАЮЩИМИ ПРЕДМЕТАМИ (Пункт 2) ---
+  const catcherDeck = [
+    {
+      emoji: '🧴',
+      name: 'Пластиковая PET-бутылка',
+      bin: 'plastic',
+      catalogCat: 'plastic',
+      okMsg: 'Пластиковая бутылка переработана в синтепон и флис!',
+      errMsg: 'Ошибка! В обычной земле пластиковая бутылка распадается 450 лет на микропластик.'
+    },
+    {
+      emoji: '📰',
+      name: 'Стопка газет и тетрадей',
+      bin: 'paper',
+      catalogCat: 'paper',
+      okMsg: 'Отлично! Макулатура спасёт живые деревья и сотни литров воды.',
+      errMsg: 'На свалке бумага гниёт без доступа кислорода и выделяет парниковый газ метан!'
+    },
+    {
+      emoji: '🔋',
+      name: 'Севшая батарейка АА',
+      bin: 'hazard',
+      catalogCat: 'hazard',
+      okMsg: 'Супер! Вы защитили 20 м² почвы и 400 л воды от тяжёлых металлов!',
+      errMsg: 'Опасно! Выброшенная батарейка отравляет свицом и кадмием 20 м² земли и 400 л грунтовых вод!'
+    },
+    {
+      emoji: '🥫',
+      name: 'Алюминиевая банка',
+      bin: 'glass_metal',
+      catalogCat: 'metal',
+      okMsg: 'Верно! Алюминий переплавляется без потери качества бесконечное число раз.',
+      errMsg: 'В почве алюминиевая банка лежит более 100 лет вместо того, чтобы стать новой деталью!'
+    },
+    {
+      emoji: '📦',
+      name: 'Картонная коробка',
+      bin: 'paper',
+      catalogCat: 'paper',
+      okMsg: 'Картон отправился на переработку в новую упаковку!',
+      errMsg: 'Жаль! Выброшенный картон — это зря срубленная древесина.'
+    },
+    {
+      emoji: '💡',
+      name: 'Люминесцентная энергосберегающая лампа',
+      bin: 'hazard',
+      catalogCat: 'hazard',
+      okMsg: 'Точно! Ртутная лампа обезврежена в спецпункте демеркуризации.',
+      errMsg: 'Тревога! Разбитая ртутная лампа выделяет пары ртути 1-го класса опасности!'
+    },
+    {
+      emoji: '🍾',
+      name: 'Стеклянная банка',
+      bin: 'glass_metal',
+      catalogCat: 'glass',
+      okMsg: 'Чистое стекло переплавят в новую банку и сэкономят кварцевый песок!',
+      errMsg: 'Стекло в природе не разлагается более 1000 лет, а осколки опасны для животных!'
+    },
+    {
+      emoji: '🧴',
+      name: 'Флакон от шампуня (HDPE)',
+      bin: 'plastic',
+      catalogCat: 'plastic',
+      okMsg: 'Пластик HDPE отправлен на грануляцию для новых труб и канистр!',
+      errMsg: 'Плотный пластик HDPE пролежит в почве Чуйской долины сотни лет!'
+    },
+    {
+      emoji: '📱',
+      name: 'Старый аккумулятор от телефона',
+      bin: 'hazard',
+      catalogCat: 'hazard',
+      okMsg: 'Правильно! Литиевый аккумулятор сдан в спецбокс без риска возгорания.',
+      errMsg: 'Литиевый аккумулятор на свалке может загореться и вызвать токсичный пожар!'
+    },
+    {
+      emoji: '📄',
+      name: 'Пачка офисной бумаги А4',
+      bin: 'paper',
+      catalogCat: 'paper',
+      okMsg: 'Спасён целый кубометр чистой воды и древесная целлюлоза!',
+      errMsg: 'Чтобы сделать 1 пачку бумаги с нуля, тратится 500 литров воды!'
+    }
+  ];
+
+  let cgState = {
+    running: false,
+    score: 0,
+    streak: 0,
+    lives: 3,
+    itemIndex: 0,
+    currentItem: catcherDeck[0],
+    fallY: 16,
+    timerId: null
+  };
+
+  function updateCatcherHud() {
+    document.getElementById('cgScoreVal').textContent = cgState.score;
+    document.getElementById('cgStreakVal').textContent = cgState.streak;
+    document.getElementById('cgLivesVal').textContent = '❤️'.repeat(Math.max(0, cgState.lives)) || '💔';
+    document.getElementById('cgItemCountVal').textContent = `${Math.min(cgState.itemIndex + 1, catcherDeck.length)} / ${catcherDeck.length}`;
+  }
+
+  function spawnNextFallingItem() {
+    if (cgState.itemIndex >= catcherDeck.length || cgState.lives <= 0) {
+      finishCatcherGame();
+      return;
+    }
+
+    cgState.currentItem = catcherDeck[cgState.itemIndex];
+    cgState.fallY = 16;
+
+    const fallEl = document.getElementById('cgFallingItem');
+    const emojiEl = document.getElementById('cgItemEmoji');
+    const nameEl = document.getElementById('cgItemName');
+
+    if (emojiEl) emojiEl.textContent = cgState.currentItem.emoji;
+    if (nameEl) nameEl.textContent = cgState.currentItem.name;
+    if (fallEl) {
+      fallEl.style.top = '16px';
+      fallEl.style.left = '50%';
+    }
+
+    // Обновляем кнопку «Сдать это в реальности» под текущий предмет
+    const bridgeBtn = document.getElementById('cgGoToCatalogBtn');
+    const bridgeTxt = document.getElementById('cgGoToCatalogTxt');
+    if (bridgeBtn && bridgeTxt) {
+      bridgeBtn.dataset.cat = cgState.currentItem.catalogCat;
+      bridgeTxt.textContent = `Сдать «${cgState.currentItem.name}» в реальности → Пункт приёма`;
+    }
+
+    updateCatcherHud();
+  }
+
+  function startCatcherLoop() {
+    clearInterval(cgState.timerId);
+    cgState.running = true;
+    document.getElementById('startCatcherTxt').textContent = 'Перезапустить';
+    document.getElementById('cgConsequenceBox').hidden = true;
+
+    cgState.timerId = setInterval(() => {
+      if (!cgState.running) return;
+      cgState.fallY += 3.2;
+      const fallEl = document.getElementById('cgFallingItem');
+      if (fallEl) {
+        fallEl.style.top = `${cgState.fallY}px`;
+      }
+
+      // Если предмет упал до земли без выбора бака
+      if (cgState.fallY >= 175) {
+        handleCatcherChoice(null);
+      }
+    }, 60);
+  }
+
+  function handleCatcherChoice(chosenBin) {
+    const item = cgState.currentItem;
+    if (!item) return;
+
+    clearInterval(cgState.timerId);
+
+    const consBox = document.getElementById('cgConsequenceBox');
+    const consTitle = document.getElementById('cgConsTitle');
+    const consDesc = document.getElementById('cgConsDesc');
+    const speechEl = document.getElementById('cgCharSpeech');
+    const fallEl = document.getElementById('cgFallingItem');
+
+    const binPositions = {
+      plastic: '14%',
+      paper: '38%',
+      glass_metal: '62%',
+      hazard: '86%'
+    };
+    if (fallEl && chosenBin && binPositions[chosenBin]) {
+      fallEl.style.left = binPositions[chosenBin];
+      fallEl.style.top = '160px';
+    }
+
+    const isCorrect = chosenBin === item.bin;
+
+    if (isCorrect) {
+      cgState.score += 15;
+      cgState.streak += 1;
+      ecoProgress.sorterPoints += 15;
+      addEcoReward(10, item.bin === 'paper' ? 0.2 : 0.05, item.bin === 'paper' ? 120 : 30);
+
+      if (consBox) {
+        consBox.hidden = false;
+        consBox.classList.remove('is-error');
+        consTitle.textContent = `✅ Верно! +15 очков (Серия ×${cgState.streak})`;
+        consDesc.textContent = item.okMsg;
+      }
+      if (speechEl) {
+        speechEl.textContent = `Молодец! ${item.name} отправлен в правильный бак!`;
+      }
+    } else {
+      cgState.streak = 0;
+      cgState.lives -= 1;
+
+      if (consBox) {
+        consBox.hidden = false;
+        consBox.classList.add('is-error');
+        consTitle.textContent = chosenBin
+          ? `⚠️ Не тот бак! Последствие для природы:`
+          : `⏰ Предмет упал мимо бака! Последствие:`;
+        consDesc.textContent = item.errMsg;
+      }
+      if (speechEl) {
+        speechEl.textContent = `Ой! Нужно беречь почву и воду Бишкека!`;
+      }
+    }
+
+    updateCatcherHud();
+
+    setTimeout(() => {
+      cgState.itemIndex += 1;
+      if (cgState.itemIndex < catcherDeck.length && cgState.lives > 0) {
+        spawnNextFallingItem();
+        if (cgState.running) startCatcherLoop();
+      } else {
+        finishCatcherGame();
+      }
+    }, 1500);
+  }
+
+  function finishCatcherGame() {
+    clearInterval(cgState.timerId);
+    cgState.running = false;
+    document.getElementById('startCatcherTxt').textContent = 'Сыграть ещё раз';
+
+    const consBox = document.getElementById('cgConsequenceBox');
+    const consTitle = document.getElementById('cgConsTitle');
+    const consDesc = document.getElementById('cgConsDesc');
+    const speechEl = document.getElementById('cgCharSpeech');
+
+    if (consBox) {
+      consBox.hidden = false;
+      consBox.classList.remove('is-error');
+      consTitle.textContent = `🏆 Игра завершена! Ваш счёт: ${cgState.score} очков`;
+      consDesc.textContent =
+        'Вы заработали опыт и спасли деревья! Теперь нажмите «Сдать это в реальности» ниже, чтобы найти ближайший пункт приёма в Бишкеке.';
+    }
+    if (speechEl) {
+      speechEl.textContent = 'Спасибо за помощь чистому Бишкеку!';
+    }
+  }
+
+  document.getElementById('startCatcherBtn')?.addEventListener('click', () => {
+    cgState.score = 0;
+    cgState.streak = 0;
+    cgState.lives = 3;
+    cgState.itemIndex = 0;
+    const speechEl = document.getElementById('cgCharSpeech');
+    if (speechEl) speechEl.textContent = 'Ловим и сортируем! Выбирай правильный бак!';
+    spawnNextFallingItem();
+    startCatcherLoop();
+  });
+
+  document.querySelectorAll('#cgBinsRow .cg-bin').forEach((binBtn) => {
+    binBtn.addEventListener('click', () => {
+      handleCatcherChoice(binBtn.dataset.bin);
+    });
+  });
+
+  // Горячие клавиши [1-4] для ПК в игре «Сортировка»
+  document.addEventListener('keydown', (e) => {
+    if (!cgState.running) return;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+    const keyMap = { '1': 'plastic', '2': 'paper', '3': 'glass_metal', '4': 'hazard' };
+    if (keyMap[e.key]) {
+      handleCatcherChoice(keyMap[e.key]);
+    }
+  });
+
+  // --- Д) «ЧТО БУДЕТ, ЕСЛИ ВЫБРОСИТЬ» — РАЗРЕЗ ПОЧВЫ И ТАЙМЕР РАЗЛОЖЕНИЯ (Пункт 3) ---
+  const soilSimDatabase = {
+    bottle: {
+      name: 'Пластиковая бутылка (PET)',
+      emoji: '🧴',
+      catalogCat: 'plastic',
+      trashTimer: '⏳ Время разложения в почве: 450 лет',
+      trashTitle: 'В обычном мусоре: распад на токсичный микропластик',
+      trashDesc: 'В земле пластиковая бутылка не перегнивает, а веками крошится на невидимый микропластик, который проникает в почву, грунтовые воды и корни растений.',
+      trashFacts: [
+        '🟫 Загрязнение почвы: микропластик нарушает структуру грунта и вредит дождевым червям.',
+        '🔥 При сжигании на свалке: выделяет канцерогенные диоксины в воздух Бишкека.'
+      ],
+      toxinColor: 'rgba(239, 68, 68, 0.48)',
+      toxinRadius: 115,
+      recycleTimer: '⚡ Переработка за 2 дня → Новая вещь!',
+      recycleProductEmoji: '👕',
+      recycleProductName: 'Тёплая флисовая куртка, синтепон или новая бутылка',
+      recycleDesc: 'В пункте приёма бутылку дробят в чистые хлопья (флексу), плавят и вытягивают прочное полиэфирное волокно для одежды, геотекстиля и спортивной формы!',
+      recycleFacts: [
+        '♻️ Из 25 пластиковых бутылок получается 1 тёплая флисовая толстовка.',
+        '🛢️ Экономится до 80% нефти и электроэнергии по сравнению с выпуском пластика с нуля.'
+      ]
+    },
+    battery: {
+      name: 'Пальчиковая батарейка (AA / AAA)',
+      emoji: '🔋',
+      catalogCat: 'hazard',
+      trashTimer: '☣️ Коррозия через 3 месяца • Яды в земле: навсегда',
+      trashTitle: 'В обычном мусоре: отравление тяжёлыми металлами!',
+      trashDesc: 'Металлический корпус ржавеет, и в почву вытекают свинец, кадмий, ртуть, никель и щёлочи. Дождевая вода уносит их прямо в водоносный горизонт.',
+      trashFacts: [
+        '🟫 1 батарейка заражает 20 м² плодородной почвы (территория 2 деревьев).',
+        '🚰 Отравляет до 400 литров грунтовых вод тяжёлыми металлами.'
+      ],
+      toxinColor: 'rgba(220, 38, 38, 0.65)',
+      toxinRadius: 155,
+      recycleTimer: '⚡ Безопасная нейтрализация → Цветные металлы!',
+      recycleProductEmoji: '⚙️',
+      recycleProductName: 'Чистый цинк, марганец, графит и сталь для новых приборов',
+      recycleDesc: 'Из спецбокса батарейки отправляются на герметичную переработку: железо отделяют магнитом, электролит нейтрализуют, а до 80% металлов возвращают в производство!',
+      recycleFacts: [
+        '🛡️ Полная защита грунтовых вод и почвы Бишкека от ртути и кадмия.',
+        '🔋 Полученные металлы используют для выпуска новых аккумуляторов и инструментов.'
+      ]
+    },
+    can: {
+      name: 'Алюминиевая банка',
+      emoji: '🥫',
+      catalogCat: 'metal',
+      trashTimer: '⏳ Время разложения в почве: 100 – 500 лет',
+      trashTitle: 'В обычном мусоре: вековой металл под землёй',
+      trashDesc: 'Оксидная плёнка защищает алюминий от быстрого распада, поэтому банка лежит в земле сотнями лет, а для производства новой банки приходится заново добывать бокситовую руду.',
+      trashFacts: [
+        '⛏️ Добыча нового алюминия из руды требует колоссальных затрат электричества.',
+        '🟫 Захламляет почвенный слой и не даёт развиваться корням деревьев.'
+      ],
+      toxinColor: 'rgba(249, 115, 22, 0.45)',
+      toxinRadius: 95,
+      recycleTimer: '⚡ Переплавка за 60 дней → Вечный цикл!',
+      recycleProductEmoji: '🚲',
+      recycleProductName: 'Детали велосипеда, корпуса техники или новая банка',
+      recycleDesc: 'Алюминий — уникальный металл, который переплавляется со 100% сохранением прочности! Сданная сегодня банка через 2 месяца снова возвращается на полку или становится рамой велосипеда.',
+      recycleFacts: [
+        '⚡ Переплавка алюминия экономит 95% электроэнергии по сравнению с выплавкой из руды!',
+        '♾️ Банку можно перерабатывать бесконечное количество раз.'
+      ]
+    },
+    paper: {
+      name: 'Офисная бумага и картон',
+      emoji: '📄',
+      catalogCat: 'paper',
+      trashTimer: '⏳ На полигоне без кислорода: 2–3 года с выделением метана',
+      trashTitle: 'В обычном мусоре: потерянный лес и парниковый газ',
+      trashDesc: 'Смешавшись с пищевыми отходами в мусорном баке, бумага становится непригодной для переработки. Под толщей свалки она преет без кислорода, выделяя горючий парниковый газ метан.',
+      trashFacts: [
+        '🌲 Чтобы сделать бумагу с нуля, приходится вырубать взрослые деревья.',
+        '💧 На производство всего 1 кг новой бумаги тратится до 200 литров чистой воды.'
+      ],
+      toxinColor: 'rgba(234, 179, 8, 0.4)',
+      toxinRadius: 80,
+      recycleTimer: '⚡ Переработка в пульпу → Новые тетради и коробки!',
+      recycleProductEmoji: '📚',
+      recycleProductName: 'Новые школьные тетради, книги, крафт-бумага и гофрокартон',
+      recycleDesc: 'На бумажной фабрике макулатуру распускают в воде на целлюлозные волокна, очищают и формуют новые листы бумаги и картона без вырубки живого леса!',
+      recycleFacts: [
+        '🌲 Каждые 60 кг макулатуры полностью спасают от вырубки 1 взрослое дерево.',
+        '💧 Экономится до 1 200 литров чистой пресной воды на каждые 60 кг.'
+      ]
+    }
+  };
+
+  let currentSoilItem = 'bottle';
+  let currentSoilAction = 'trash'; // 'trash' | 'recycle'
+
+  function renderSoilSimulator() {
+    const item = soilSimDatabase[currentSoilItem];
+    const stage = document.getElementById('soilStageDisplay');
+    if (!stage || !item) return;
+
+    const bridgeBtn = document.getElementById('soilGoToCatalogBtn');
+    const bridgeTxt = document.getElementById('soilGoToCatalogTxt');
+    if (bridgeBtn && bridgeTxt) {
+      bridgeBtn.dataset.cat = item.catalogCat;
+      bridgeTxt.textContent = `Сдать «${item.name}» в реальности → Ближайший пункт`;
+    }
+
+    if (currentSoilAction === 'trash') {
+      stage.innerHTML = `
+        <div class="soil-svg-box">
+          <svg viewBox="0 0 460 230" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <!-- Небо и поверхность -->
+            <rect width="460" height="65" fill="rgba(239, 68, 68, 0.12)"/>
+            <text x="230" y="26" text-anchor="middle" fill="#FCA5A5" font-size="12" font-weight="800" font-family="JetBrains Mono">${item.trashTimer}</text>
+            <!-- Верхний плодородный слой почвы -->
+            <rect y="65" width="460" height="50" fill="#3F2E21"/>
+            <!-- Глубокий слой грунта -->
+            <rect y="115" width="460" height="65" fill="#2A1D15"/>
+            <!-- Грунтовые воды -->
+            <rect y="180" width="460" height="50" fill="#172554"/>
+            <text x="16" y="210" fill="#93C5FD" font-size="11" font-weight="700">ГРУНТОВЫЕ ВОДЫ ЧУЙСКОЙ ДОЛИНЫ (риск проникновения токсинов)</text>
+
+            <!-- Расползающееся пятно загрязнения в разрезе почвы -->
+            <ellipse cx="230" cy="118" rx="${item.toxinRadius}" ry="52" fill="${item.toxinColor}" stroke="#EF4444" stroke-width="2" stroke-dasharray="6 4">
+              <animate attributeName="rx" values="${item.toxinRadius * 0.7};${item.toxinRadius};${item.toxinRadius * 0.7}" dur="4s" repeatCount="indefinite" />
+            </ellipse>
+            <ellipse cx="230" cy="178" rx="${item.toxinRadius * 0.75}" ry="24" fill="${item.toxinColor}" />
+
+            <!-- Выброшенный предмет в почве -->
+            <circle cx="230" cy="88" r="24" fill="#1F2937" stroke="#EF4444" stroke-width="2.5"/>
+            <text x="230" y="96" text-anchor="middle" font-size="24">${item.emoji}</text>
+
+            <!-- Увядающие деревья по бокам -->
+            <g transform="translate(52, 16)">
+              <rect x="12" y="34" width="6" height="16" fill="#78350F"/>
+              <circle cx="15" cy="22" r="15" fill="#6B7280"/>
+            </g>
+            <g transform="translate(380, 16)">
+              <rect x="12" y="34" width="6" height="16" fill="#78350F"/>
+              <circle cx="15" cy="22" r="15" fill="#6B7280"/>
+            </g>
+
+            <text x="230" y="148" text-anchor="middle" fill="#FEE2E2" font-size="12" font-weight="700">⚠️ Пятно загрязнения отравляет почву и грунтовые воды</text>
+          </svg>
+        </div>
+
+        <div>
+          <span class="soil-timer-pill timer-danger">${item.trashTimer}</span>
+          <h4 style="font-size: 1.2rem; margin-bottom: 8px; color: #f87171;">${item.trashTitle}</h4>
+          <p style="font-size: 0.9rem; color: var(--text-secondary);">${item.trashDesc}</p>
+          <div class="soil-facts-list">
+            ${item.trashFacts.map((f) => `<div class="sf-row">${f}</div>`).join('')}
+          </div>
+        </div>
+      `;
+    } else {
+      stage.innerHTML = `
+        <div class="soil-svg-box">
+          <svg viewBox="0 0 460 230" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect width="460" height="145" fill="rgba(16, 185, 129, 0.12)"/>
+            <!-- Чистая живая почва и чистая вода -->
+            <rect y="145" width="460" height="45" fill="#14532D"/>
+            <rect y="190" width="460" height="40" fill="#0284C7"/>
+            <text x="230" y="215" text-anchor="middle" fill="#E0F2FE" font-size="11.5" font-weight="700">✓ ПОЧВА И ГРУНТОВЫЕ ВОДЫ ПОЛНОСТЬЮ ЗАЩИЩЕНЫ!</text>
+
+            <!-- Предмет слева -->
+            <g transform="translate(65, 48)">
+              <rect width="74" height="74" rx="18" fill="rgba(255,255,255,0.08)" stroke="#10B981" stroke-width="2"/>
+              <text x="37" y="47" text-anchor="middle" font-size="34">${item.emoji}</text>
+            </g>
+
+            <!-- Цикл переработки в центре -->
+            <circle cx="230" cy="85" r="30" fill="rgba(16, 185, 129, 0.25)" stroke="#34D399" stroke-width="2"/>
+            <text x="230" y="95" text-anchor="middle" fill="#34D399" font-size="28" font-weight="800">♻️</text>
+            <path d="M 152 85 L 190 85" stroke="#34D399" stroke-width="3" stroke-linecap="round"/>
+            <path d="M 270 85 L 308 85" stroke="#34D399" stroke-width="3" stroke-linecap="round"/>
+
+            <!-- Новый полезный продукт справа -->
+            <g transform="translate(320, 48)">
+              <rect width="74" height="74" rx="18" fill="rgba(16, 185, 129, 0.28)" stroke="#34D399" stroke-width="2.5"/>
+              <text x="37" y="47" text-anchor="middle" font-size="34">${item.recycleProductEmoji}</text>
+            </g>
+
+            <text x="230" y="172" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="700">🌱 Вторая жизнь: ${item.recycleProductName}</text>
+          </svg>
+        </div>
+
+        <div>
+          <span class="soil-timer-pill timer-good">${item.recycleTimer}</span>
+          <h4 style="font-size: 1.2rem; margin-bottom: 8px; color: #34d399;">Новый продукт: ${item.recycleProductName}</h4>
+          <p style="font-size: 0.9rem; color: var(--text-secondary);">${item.recycleDesc}</p>
+          <div class="soil-facts-list">
+            ${item.recycleFacts.map((f) => `<div class="sf-row">${f}</div>`).join('')}
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  document.querySelectorAll('#soilItemsBar .soil-item-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#soilItemsBar .soil-item-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentSoilItem = btn.dataset.sitem;
+      renderSoilSimulator();
+    });
+  });
+
+  document.querySelectorAll('#soilActionSwitch .sas-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#soilActionSwitch .sas-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentSoilAction = btn.dataset.saction;
+      if (currentSoilAction === 'recycle') {
+        ecoProgress.soilChecked += 1;
+        addEcoReward(10, 0.1, 100);
+      }
+      renderSoilSimulator();
+    });
+  });
+
+  // --- Е) КАЛЬКУЛЯТОР ПЕРЕРАБОТКИ БУМАГИ + РАСТУЩИЙ ЛЕС (Пункт 4) ---
+  function renderPaperCalculator() {
+    const slider = document.getElementById('pcKgSlider');
+    if (!slider) return;
+    const kg = Number(slider.value) || 60;
+
+    // 60 кг макулатуры = 1 спасённое взрослое дерево, 1200 л воды (20 л/кг), 60 кВт·ч энергии
+    const trees = +(kg / 60).toFixed(1);
+    const waterLiters = Math.round(kg * 20);
+    const energyKwh = Math.round(kg * 1.0);
+
+    document.getElementById('pcKgDisplay').textContent = `${kg} кг макулатуры`;
+    document.getElementById('pcTreesVal').textContent = trees;
+    document.getElementById('pcWaterVal').textContent = `${waterLiters.toLocaleString('ru-RU')} л`;
+    document.getElementById('pcEnergyVal').textContent = `${energyKwh} кВт·ч`;
+
+    // Рисуем растущий лес (от 1 до 10 деревьев)
+    const treeCount = Math.min(10, Math.max(1, Math.round(kg / 60)));
+    let treesSvg = '';
+    for (let i = 0; i < treeCount; i++) {
+      const col = i % 5;
+      const row = Math.floor(i / 5);
+      const x = 48 + col * 78 + (row === 1 ? 20 : 0);
+      const y = row === 0 ? 78 : 112;
+      const scale = row === 0 ? 0.92 : 1.08;
+      treesSvg += `
+        <g transform="translate(${x}, ${y}) scale(${scale})">
+          <rect x="-4" y="22" width="8" height="24" rx="2" fill="#78350F"/>
+          <circle cx="0" cy="8" r="20" fill="#10B981"/>
+          <circle cx="-6" cy="2" r="12" fill="#34D399"/>
+        </g>
+      `;
+    }
+
+    const canvas = document.getElementById('pcForestCanvas');
+    if (canvas) {
+      canvas.innerHTML = `
+        <svg viewBox="0 0 440 210" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <!-- Горы Ала-Тоо на фоне -->
+          <path d="M0 155 L75 85 L140 130 L225 55 L310 125 L375 75 L440 155 Z" fill="rgba(16, 185, 129, 0.14)" stroke="rgba(16, 185, 129, 0.3)" stroke-width="1.5"/>
+          <circle cx="385" cy="40" r="16" fill="#FBBF24" opacity="0.85"/>
+          <!-- Земля -->
+          <rect y="155" width="440" height="55" rx="10" fill="#064E3B"/>
+          <!-- Выросшие деревья -->
+          ${treesSvg}
+          <text x="220" y="188" text-anchor="middle" fill="#A7F3D0" font-size="12.5" font-weight="800" font-family="JetBrains Mono">
+            🌲 ВАШ СПАСЁННЫЙ ЛЕС: ${trees} ДЕРЕВЬЕВ И ${waterLiters.toLocaleString('ru-RU')} Л ВОДЫ
+          </text>
+        </svg>
+      `;
+    }
+  }
+
+  document.getElementById('pcKgSlider')?.addEventListener('input', renderPaperCalculator);
+
+  document.getElementById('pcClaimProgressBtn')?.addEventListener('click', () => {
+    const kg = Number(document.getElementById('pcKgSlider')?.value || 60);
+    const trees = +(kg / 60).toFixed(2);
+    const water = Math.round(kg * 20);
+    addEcoReward(25, trees, water);
+    if (typeof window.showToast === 'function') {
+      window.showToast(`🌲 +${trees} спасённых деревьев и +25 XP добавлены в ваш эко-прогресс!`);
+    }
+  });
+
+  // Запуск новых интерактивных модулей
+  saveAndRenderProgress();
+  spawnNextFallingItem();
+  renderSoilSimulator();
+  renderPaperCalculator();
 });
+/* =========================================================================
+   ТАЗА АБА — РЕАЛЬНАЯ СТАНЦИЯ ESP32 & TELEMETRY COMMAND CENTER
+   Датчики: Лазерный сенсор пыли SDS011 + Климатический сенсор DHT11/22
+   Источник данных: Supabase Cloud REST API
+   ========================================================================= */
+
+// Global Toast helper
+window.showToast = function (message) {
+  const toast = document.getElementById('ecoToast');
+  const msgEl = document.getElementById('toastMessage');
+  if (!toast || !msgEl) return;
+  msgEl.textContent = message;
+  toast.hidden = false;
+  requestAnimationFrame(() => {
+    toast.classList.add('show');
+  });
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => {
+    toast.classList.remove('show');
+    setTimeout(() => {
+      toast.hidden = true;
+    }, 300);
+  }, 2800);
+};
+
+(() => {
+  "use strict";
+
+  // ==========================================
+  // НАСТРОЙКИ SUPABASE (СОХРАНЕНЫ БЕЗ ИЗМЕНЕНИЙ)
+  // ==========================================
+  const SUPABASE_URL = "https://ojrjpsmkqfskkrjgybsq.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_BsQjRVQ0VVWGTDb1qTA8Ww_NTsqzlj8";
+  const UPDATE_INTERVAL = 15000; // 15 секунд
+  const OFFLINE_TIMEOUT = 120000; // 2 минуты
+
+  let lastMeasurement = null;
+  let connectionError = false;
+  let isLoading = false;
+
+  // ==========================================
+  // РАСЧЁТ ИНДЕКСА КАЧЕСТВА ВОЗДУХА (US AQI)
+  // ==========================================
+  function calcAqiFromPm25(pm) {
+    if (pm <= 12.0) return Math.round((50 / 12.0) * pm);
+    if (pm <= 35.4) return Math.round(51 + ((100 - 51) / (35.4 - 12.1)) * (pm - 12.1));
+    if (pm <= 55.4) return Math.round(101 + ((150 - 101) / (55.4 - 35.5)) * (pm - 35.5));
+    if (pm <= 150.4) return Math.round(151 + ((200 - 151) / (150.4 - 55.5)) * (pm - 55.5));
+    if (pm <= 250.4) return Math.round(201 + ((300 - 201) / (250.4 - 150.5)) * (pm - 150.5));
+    return Math.round(301 + ((500 - 301) / (500.4 - 250.5)) * (pm - 250.5));
+  }
+
+  // ==========================================
+  // ОБНОВЛЕНИЕ СТАТУСА СТАНЦИИ
+  // ==========================================
+  function setStationStatus(text, color, isOnline) {
+    const statusEl = document.getElementById("esp32-status");
+    const mobStatus = document.getElementById("mobEspStatusTxt");
+    const beacon = document.querySelector(".live-beacon");
+
+    if (statusEl) {
+      statusEl.textContent = text;
+      statusEl.style.color = color;
+    }
+    if (mobStatus) {
+      mobStatus.textContent = isOnline ? "ESP32 Онлайн" : "ESP32 Ожидание";
+      mobStatus.style.color = color;
+    }
+    if (beacon) {
+      beacon.style.background = color;
+      beacon.style.boxShadow = `0 0 10px ${color}`;
+    }
+  }
+
+  function updateStationConnectionState() {
+    if (connectionError) {
+      setStationStatus("● Нет связи с Supabase", "#f59e0b", false);
+      return;
+    }
+    if (!lastMeasurement) {
+      setStationStatus("● Ожидание данных датчика", "#f59e0b", false);
+      return;
+    }
+
+    const measurementTime = new Date(lastMeasurement.created_at).getTime();
+    const age = Date.now() - measurementTime;
+
+    if (Number.isFinite(age) && age >= 0 && age <= OFFLINE_TIMEOUT) {
+      setStationStatus("● Станция онлайн (Wi-Fi)", "#10b981", true);
+    } else {
+      setStationStatus("● Нет свежих данных (офлайн)", "#f59e0b", false);
+    }
+  }
+
+  // ==========================================
+  // ФОРМАТИРОВАНИЕ ВРЕМЕНИ ИЗМЕРЕНИЯ
+  // ==========================================
+  function updateTimeBadge(timestamp) {
+    const updatedEl = document.getElementById("esp32-updated");
+    if (!updatedEl) return;
+
+    const date = new Date(timestamp);
+    const formatted = Number.isFinite(date.getTime())
+      ? date.toLocaleTimeString("ru-RU", { timeZone: "Asia/Bishkek" })
+      : "неизвестно";
+
+    const diffSec = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+    let agoTxt = "только что";
+    if (diffSec >= 60) {
+      agoTxt = `${Math.floor(diffSec / 60)} мин назад`;
+    } else if (diffSec > 5) {
+      agoTxt = `${diffSec} сек назад`;
+    }
+
+    updatedEl.innerHTML = `<i data-lucide="clock"></i> <span>Измерение: ${formatted} (${agoTxt})</span>`;
+    if (window.lucide) {
+      lucide.createIcons();
+    }
+  }
+
+  // ==========================================
+  // ДИНАМИЧЕСКИЙ ФОТО-ИНДИКАТОР ПОКАЗАТЕЛЕЙ ДАТЧИКОВ
+  // Норма (Бишкек/Ала-Тоо), Умеренно (Городская дымка), Опасно (Зимний смог)
+  // ==========================================
+  let isSimulatingPhoto = false;
+
+  function updateSensorPhotoIndicator(pm25) {
+    const photoClean = document.getElementById("bannerPhotoClean");
+    const photoMod = document.getElementById("bannerPhotoMod");
+    const photoDanger = document.getElementById("bannerPhotoDanger");
+
+    const cpiClean = document.getElementById("cpiClean");
+    const cpiMod = document.getElementById("cpiMod");
+    const cpiDanger = document.getElementById("cpiDanger");
+
+    const statusTag = document.getElementById("bannerStatusTag");
+    const statusTitle = document.getElementById("bannerStatusTitle");
+    const headline = document.getElementById("bannerHeadline");
+    const desc = document.getElementById("bannerDesc");
+
+    if (pm25 <= 15.0) {
+      // 1. Норма ВОЗ (Чистый горный воздух)
+      photoClean?.classList.add("active");
+      photoMod?.classList.remove("active");
+      photoDanger?.classList.remove("active");
+
+      cpiClean?.classList.add("active");
+      cpiMod?.classList.remove("active");
+      cpiDanger?.classList.remove("active");
+
+      if (statusTag) {
+        statusTag.style.background = "rgba(16, 185, 129, 0.2)";
+        statusTag.style.borderColor = "rgba(16, 185, 129, 0.45)";
+        statusTag.style.color = "#34d399";
+      }
+      if (statusTitle) statusTitle.textContent = "НОРМА ВОЗ • ЧИСТЫЙ ВОЗДУХ";
+      if (headline) headline.textContent = "Атмосферный фон в пределах безопасной нормы";
+      if (desc) desc.textContent = "Концентрация PM2.5 идеальна (до 15 мкг/м³). Свежий горный воздух с Ала-Тоо, прогулки и проветривание помещений полностью безопасны.";
+    } else if (pm25 <= 55.0) {
+      // 2. Умеренное загрязнение (Городская дымка)
+      photoClean?.classList.remove("active");
+      photoMod?.classList.add("active");
+      photoDanger?.classList.remove("active");
+
+      cpiClean?.classList.remove("active");
+      cpiMod?.classList.add("active");
+      cpiDanger?.classList.remove("active");
+
+      if (statusTag) {
+        statusTag.style.background = "rgba(245, 158, 11, 0.2)";
+        statusTag.style.borderColor = "rgba(245, 158, 11, 0.45)";
+        statusTag.style.color = "#fbbf24";
+      }
+      if (statusTitle) statusTitle.textContent = "УМЕРЕННАЯ ГОРОДСКАЯ ДЫМКА";
+      if (headline) headline.textContent = "Повышенное содержание взвешенных частиц";
+      if (desc) desc.textContent = "Умеренная городская дымка и дорожная пыль. Чувствительным жителям лучше сократить интенсивные пробежки вдоль оживлённых магистралей Бишкека.";
+    } else {
+      // 3. Высокое опасное загрязнение (Зимний смог)
+      photoClean?.classList.remove("active");
+      photoMod?.classList.remove("active");
+      photoDanger?.classList.add("active");
+
+      cpiClean?.classList.remove("active");
+      cpiMod?.classList.remove("active");
+      cpiDanger?.classList.add("active");
+
+      if (statusTag) {
+        statusTag.style.background = "rgba(239, 68, 68, 0.25)";
+        statusTag.style.borderColor = "rgba(239, 68, 68, 0.6)";
+        statusTag.style.color = "#f87171";
+      }
+      if (statusTitle) statusTitle.textContent = "🚨 ОПАСНЫЙ ЗИМНИЙ СМОГ";
+      if (headline) headline.textContent = "Критический уровень смога в Чуйской долине!";
+      if (desc) desc.textContent = "Инверсионная дымка и высокая концентрация сажи. Держите окна закрытыми, включите очиститель воздуха, на улице используйте респиратор класса N95 / FFP2.";
+    }
+  }
+
+  // ==========================================
+  // ГЛАВНЫЙ РЕНДЕР ТЕЛЕМЕТРИИ И ШКАЛ
+  // ==========================================
+  function renderMeasurement(data) {
+    const temp = Number(data.temperature);
+    const hum = Number(data.humidity);
+    const pm25 = Number(data.pm25);
+    const pm10 = Number(data.pm10);
+    const tSign = temp > 0 ? "+" : "";
+
+    // Синхронизация фото-индикатора датчиков (Норма / Дымка / Смог)
+    updateSensorPhotoIndicator(pm25);
+
+    // -----------------------------------------------------------------------
+    // 1. ТЕМПЕРАТУРА (Шкала "Холодно — Комфорт — Жара")
+    // -----------------------------------------------------------------------
+    const tempEl = document.getElementById("esp32-temperature");
+    const tempBadge = document.getElementById("esp32-temp-badge");
+    const tempNeedle = document.getElementById("esp32-temp-needle");
+    const tempHint = document.getElementById("esp32-temp-hint");
+
+    if (tempEl) {
+      tempEl.textContent = `${tSign}${temp.toFixed(1)} °C`;
+    }
+
+    // Needle mapping: from -10°C (0%) to +40°C (100%)
+    if (tempNeedle) {
+      const tempPct = Math.max(0, Math.min(100, ((temp - (-10)) / (40 - (-10))) * 100));
+      tempNeedle.style.left = `${tempPct}%`;
+    }
+
+    if (tempBadge && tempHint) {
+      if (temp < 0) {
+        tempBadge.textContent = "❄️ Морозно";
+        tempBadge.style.color = "#38bdf8";
+        tempBadge.style.background = "rgba(56, 189, 248, 0.16)";
+        tempBadge.style.borderColor = "rgba(56, 189, 248, 0.4)";
+        tempHint.textContent = "Отрицательная температура. Риск наледи на дорогах и тротуарах Бишкека.";
+      } else if (temp < 10) {
+        tempBadge.textContent = "🧣 Холодно";
+        tempBadge.style.color = "#06b6d4";
+        tempBadge.style.background = "rgba(6, 182, 212, 0.16)";
+        tempBadge.style.borderColor = "rgba(6, 182, 212, 0.4)";
+        tempHint.textContent = "Холодный воздух. Рекомендуется тёплая верхняя одежда в утренние и вечерние часы.";
+      } else if (temp < 18) {
+        tempBadge.textContent = "🌤️ Прохладно";
+        tempBadge.style.color = "#2dd4bf";
+        tempBadge.style.background = "rgba(45, 212, 191, 0.16)";
+        tempBadge.style.borderColor = "rgba(45, 212, 191, 0.4)";
+        tempHint.textContent = "Бодрящая прохлада. Комфортно для активных прогулок и спорта в демисезонной одежде.";
+      } else if (temp < 25) {
+        tempBadge.textContent = "✨ Комфортно";
+        tempBadge.style.color = "#10b981";
+        tempBadge.style.background = "rgba(16, 185, 129, 0.16)";
+        tempBadge.style.borderColor = "rgba(16, 185, 129, 0.4)";
+        tempHint.textContent = "Идеальный климатический комфорт (18–24°C). Оптимальные условия для проветривания.";
+      } else if (temp < 32) {
+        tempBadge.textContent = "☀️ Жарко";
+        tempBadge.style.color = "#f59e0b";
+        tempBadge.style.background = "rgba(245, 158, 11, 0.16)";
+        tempBadge.style.borderColor = "rgba(245, 158, 11, 0.4)";
+        tempHint.textContent = "Тёплая / жаркая погода. Рекомендуется пить больше воды и находиться в тени.";
+      } else {
+        tempBadge.textContent = "🔥 Сильная жара";
+        tempBadge.style.color = "#ef4444";
+        tempBadge.style.background = "rgba(239, 68, 68, 0.18)";
+        tempBadge.style.borderColor = "rgba(239, 68, 68, 0.4)";
+        tempHint.textContent = "Экстремальная жара (>32°C). Ограничьте нахождение под прямыми солнечными лучами.";
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. ВЛАЖНОСТЬ (Шкала "Сухо — Оптимально — Сырость")
+    // -----------------------------------------------------------------------
+    const humEl = document.getElementById("esp32-humidity");
+    const humBadge = document.getElementById("esp32-hum-badge");
+    const humNeedle = document.getElementById("esp32-hum-needle");
+    const humHint = document.getElementById("esp32-hum-hint");
+
+    if (humEl) {
+      humEl.textContent = `${hum.toFixed(0)} %`;
+    }
+
+    if (humNeedle) {
+      const humPct = Math.max(0, Math.min(100, hum));
+      humNeedle.style.left = `${humPct}%`;
+    }
+
+    if (humBadge && humHint) {
+      if (hum < 30) {
+        humBadge.textContent = "🏜️ Сухо (<30%)";
+        humBadge.style.color = "#f59e0b";
+        humBadge.style.background = "rgba(245, 158, 11, 0.16)";
+        humBadge.style.borderColor = "rgba(245, 158, 11, 0.4)";
+        humHint.textContent = "Сухой воздух. Пересыхают слизистые оболочки дыхательных путей; полезно увлажнение.";
+      } else if (hum <= 60) {
+        humBadge.textContent = "🌿 Оптимально";
+        humBadge.style.color = "#10b981";
+        humBadge.style.background = "rgba(16, 185, 129, 0.16)";
+        humBadge.style.borderColor = "rgba(16, 185, 129, 0.4)";
+        humHint.textContent = "Идеальный диапазон влажности (30–60%) для комфортного дыхания и здоровья.";
+      } else if (hum <= 75) {
+        humBadge.textContent = "💧 Повышенная";
+        humBadge.style.color = "#06b6d4";
+        humBadge.style.background = "rgba(6, 182, 212, 0.16)";
+        humBadge.style.borderColor = "rgba(6, 182, 212, 0.4)";
+        humHint.textContent = "Умеренно влажно. Способствует оседанию тяжёлой минеральной пыли на асфальт.";
+      } else {
+        humBadge.textContent = "🌫️ Сырость / Туман";
+        humBadge.style.color = "#818cf8";
+        humBadge.style.background = "rgba(129, 140, 248, 0.16)";
+        humBadge.style.borderColor = "rgba(129, 140, 248, 0.4)";
+        humHint.textContent = "Высокая влажность. Микрокапли тумана могут рассеивать лазерный луч оптического сенсора SDS011.";
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. PM2.5 (НОРМА ВОЗ: 15 мкг/м³ & СПЕКТР ЗАГРЯЗНЕНИЯ)
+    // -----------------------------------------------------------------------
+    const pm25El = document.getElementById("esp32-pm25");
+    const pm25Badge = document.getElementById("esp32-pm25-badge");
+    const pm25Needle = document.getElementById("esp32-pm25-needle");
+    const pm25Hint = document.getElementById("esp32-pm25-hint");
+    const pm25Ratio = document.getElementById("esp32-pm25-ratio");
+    const pm25Card = document.getElementById("espPm25Card");
+
+    if (pm25El) {
+      pm25El.textContent = pm25.toFixed(1);
+    }
+
+    // Piecewise scale mapping:
+    // 0 = 0% | 15 (WHO Norm) = 12% | 35 = 30% | 75 = 60% | 150 = 95%
+    if (pm25Needle) {
+      let pct = 0;
+      if (pm25 <= 15) {
+        pct = (pm25 / 15) * 12;
+      } else if (pm25 <= 35) {
+        pct = 12 + ((pm25 - 15) / 20) * 18;
+      } else if (pm25 <= 75) {
+        pct = 30 + ((pm25 - 35) / 40) * 30;
+      } else if (pm25 <= 150) {
+        pct = 60 + ((pm25 - 75) / 75) * 35;
+      } else {
+        pct = 100;
+      }
+      pm25Needle.style.left = `${Math.min(100, Math.max(0, pct))}%`;
+    }
+
+    // Comparison vs WHO 24h standard (15 ug/m3)
+    if (pm25Ratio) {
+      if (pm25 <= 15.0) {
+        const p = Math.round((pm25 / 15.0) * 100);
+        pm25Ratio.textContent = `В норме ВОЗ (${p}% от лимита)`;
+        pm25Ratio.style.color = "#10b981";
+      } else {
+        const times = (pm25 / 15.0).toFixed(1);
+        pm25Ratio.textContent = `Превышение нормы ВОЗ в ${times}× раза!`;
+        pm25Ratio.style.color = pm25 > 75 ? "#ef4444" : pm25 > 35 ? "#f97316" : "#eab308";
+      }
+    }
+
+    // Color gradient shifts & health guidance
+    let pm25Color = "#10b981";
+    if (pm25 <= 15.0) {
+      pm25Color = "#10b981";
+      if (pm25Badge) {
+        pm25Badge.textContent = "🌿 Чистый воздух (Норма)";
+        pm25Badge.style.color = "#10b981";
+        pm25Badge.style.background = "rgba(16, 185, 129, 0.16)";
+        pm25Badge.style.borderColor = "rgba(16, 185, 129, 0.4)";
+      }
+      if (pm25Hint) {
+        pm25Hint.textContent = "Воздух безопасен для всех жителей. Проветривание помещений и спорт на улице без ограничений.";
+      }
+      if (pm25Card) {
+        pm25Card.style.borderColor = "rgba(16, 185, 129, 0.35)";
+        pm25Card.style.boxShadow = "none";
+      }
+    } else if (pm25 <= 35.0) {
+      pm25Color = "#eab308";
+      if (pm25Badge) {
+        pm25Badge.textContent = "⚠️ Умеренное превышение";
+        pm25Badge.style.color = "#eab308";
+        pm25Badge.style.background = "rgba(234, 179, 8, 0.16)";
+        pm25Badge.style.borderColor = "rgba(234, 179, 8, 0.4)";
+      }
+      if (pm25Hint) {
+        pm25Hint.textContent = "Небольшое превышение нормы ВОЗ. Качество воздуха приемлемо для большинства жителей.";
+      }
+      if (pm25Card) {
+        pm25Card.style.borderColor = "rgba(234, 179, 8, 0.45)";
+        pm25Card.style.boxShadow = "0 8px 24px rgba(234, 179, 8, 0.12)";
+      }
+    } else if (pm25 <= 75.0) {
+      pm25Color = "#f97316";
+      if (pm25Badge) {
+        pm25Badge.textContent = "🔶 Вредно для чувствительных";
+        pm25Badge.style.color = "#f97316";
+        pm25Badge.style.background = "rgba(249, 115, 22, 0.18)";
+        pm25Badge.style.borderColor = "rgba(249, 115, 22, 0.45)";
+      }
+      if (pm25Hint) {
+        pm25Hint.textContent = "Повышенный уровень смога! Детям, пожилым и людям с астмой лучше избегать пробежек вдоль трасс.";
+      }
+      if (pm25Card) {
+        pm25Card.style.borderColor = "rgba(249, 115, 22, 0.55)";
+        pm25Card.style.boxShadow = "0 8px 28px rgba(249, 115, 22, 0.2)";
+      }
+    } else if (pm25 <= 150.0) {
+      pm25Color = "#ef4444";
+      if (pm25Badge) {
+        pm25Badge.textContent = "🔴 ОПАСНО ДЛЯ ЗДОРОВЬЯ";
+        pm25Badge.style.color = "#ef4444";
+        pm25Badge.style.background = "rgba(239, 68, 68, 0.2)";
+        pm25Badge.style.borderColor = "rgba(239, 68, 68, 0.5)";
+      }
+      if (pm25Hint) {
+        pm25Hint.textContent = "Опасная концентрация смога! Закройте окна, включите очиститель воздуха, на улице используйте респиратор FFP2.";
+      }
+      if (pm25Card) {
+        pm25Card.style.borderColor = "#ef4444";
+        pm25Card.style.boxShadow = "0 0 30px rgba(239, 68, 68, 0.35)";
+      }
+    } else {
+      pm25Color = "#a855f7";
+      if (pm25Badge) {
+        pm25Badge.textContent = "☣️ КРИТИЧЕСКИЙ СМОГ (ЧС)";
+        pm25Badge.style.color = "#c084fc";
+        pm25Badge.style.background = "rgba(168, 85, 247, 0.25)";
+        pm25Badge.style.borderColor = "rgba(168, 85, 247, 0.6)";
+      }
+      if (pm25Hint) {
+        pm25Hint.textContent = "АВАРИЙНОЕ ЗАГРЯЗНЕНИЕ! Избегайте выхода на улицу, обязателен плотный респиратор класса FFP3 / KN95!";
+      }
+      if (pm25Card) {
+        pm25Card.style.borderColor = "#a855f7";
+        pm25Card.style.boxShadow = "0 0 35px rgba(168, 85, 247, 0.55)";
+      }
+    }
+
+    const needleInd = pm25Needle?.querySelector(".needle-indicator");
+    if (needleInd) {
+      needleInd.style.borderColor = pm25Color;
+      needleInd.classList.toggle("danger-indicator", pm25 > 55);
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. PM10 (ДОРОЖНАЯ И МИНЕРАЛЬНАЯ ПЫЛЬ)
+    // -----------------------------------------------------------------------
+    const pm10El = document.getElementById("esp32-pm10");
+    const pm10Badge = document.getElementById("esp32-pm10-badge");
+    const pm10Needle = document.getElementById("esp32-pm10-needle");
+    const pm10Hint = document.getElementById("esp32-pm10-hint");
+
+    if (pm10El) {
+      pm10El.textContent = pm10.toFixed(1);
+    }
+
+    if (pm10Needle) {
+      const pct = Math.max(0, Math.min(100, (pm10 / 200) * 100));
+      pm10Needle.style.left = `${pct}%`;
+    }
+
+    if (pm10Badge && pm10Hint) {
+      if (pm10 <= 45.0) {
+        pm10Badge.textContent = "🌿 В пределах нормы";
+        pm10Badge.style.color = "#10b981";
+        pm10Badge.style.background = "rgba(16, 185, 129, 0.16)";
+        pm10Badge.style.borderColor = "rgba(16, 185, 129, 0.4)";
+        pm10Hint.textContent = "Концентрация крупной пыли в пределах суточного норматива ВОЗ (до 45 мкг/м³).";
+      } else if (pm10 <= 100.0) {
+        pm10Badge.textContent = "⚠️ Умеренная пыль";
+        pm10Badge.style.color = "#eab308";
+        pm10Badge.style.background = "rgba(234, 179, 8, 0.16)";
+        pm10Badge.style.borderColor = "rgba(234, 179, 8, 0.4)";
+        pm10Hint.textContent = "Умеренная дорожная пыль от автомобильного трафика и строек Бишкека.";
+      } else {
+        pm10Badge.textContent = "🔴 Сильная запылённость";
+        pm10Badge.style.color = "#ef4444";
+        pm10Badge.style.background = "rgba(239, 68, 68, 0.18)";
+        pm10Badge.style.borderColor = "rgba(239, 68, 68, 0.4)";
+        pm10Hint.textContent = "Повышенное содержание взвешенной пыли. Рекомендуется влажная уборка помещений.";
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. РАСЧЁТНЫЙ ИНДЕКС СТАНЦИИ (US AQI)
+    // -----------------------------------------------------------------------
+    const stationAqi = calcAqiFromPm25(pm25);
+    const aqiValEl = document.getElementById("esp32-aqi-val");
+    const aqiLvlEl = document.getElementById("esp32-aqi-lvl");
+    const aqiAdviceEl = document.getElementById("esp32-aqi-advice");
+
+    if (aqiValEl) aqiValEl.textContent = `AQI ${stationAqi}`;
+    if (aqiLvlEl) {
+      if (stationAqi <= 50) {
+        aqiLvlEl.textContent = "Хорошо";
+        aqiLvlEl.style.color = "#10b981";
+        aqiLvlEl.style.background = "rgba(16, 185, 129, 0.16)";
+      } else if (stationAqi <= 100) {
+        aqiLvlEl.textContent = "Умеренно";
+        aqiLvlEl.style.color = "#eab308";
+        aqiLvlEl.style.background = "rgba(234, 179, 8, 0.16)";
+      } else if (stationAqi <= 150) {
+        aqiLvlEl.textContent = "Для уязвимых групп";
+        aqiLvlEl.style.color = "#f97316";
+        aqiLvlEl.style.background = "rgba(249, 115, 22, 0.18)";
+      } else if (stationAqi <= 200) {
+        aqiLvlEl.textContent = "Вредно для здоровья";
+        aqiLvlEl.style.color = "#ef4444";
+        aqiLvlEl.style.background = "rgba(239, 68, 68, 0.2)";
+      } else {
+        aqiLvlEl.textContent = "Опасно (Смог)";
+        aqiLvlEl.style.color = "#c084fc";
+        aqiLvlEl.style.background = "rgba(168, 85, 247, 0.25)";
+      }
+    }
+
+    if (aqiAdviceEl) {
+      if (stationAqi <= 50) {
+        aqiAdviceEl.textContent = "Воздух идеальный. Отличное время для проветривания и спорта на улице.";
+      } else if (stationAqi <= 100) {
+        aqiAdviceEl.textContent = "Качество воздуха умеренное. Проветривание безопасно, чувствительным беречь дыхание.";
+      } else if (stationAqi <= 150) {
+        aqiAdviceEl.textContent = "Вредно для чувствительных людей. Рекомендуется сократить длительные прогулки вдоль магистралей.";
+      } else {
+        aqiAdviceEl.textContent = "Высокая концентрация микрочастиц. Держите окна закрытыми, используйте респираторы.";
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. СИНХРОНИЗАЦИЯ С ШАПКОЙ, ГЕРОЕМ И МОБИЛЬНЫМ МЕНЮ
+    // -----------------------------------------------------------------------
+    const navEspText = document.getElementById("navEspText");
+    if (navEspText) {
+      navEspText.textContent = `ESP32: ${tSign}${temp.toFixed(1)}°C • PM2.5: ${pm25.toFixed(1)}`;
+    }
+
+    const heroClimate = document.getElementById("heroClimate");
+    if (heroClimate) {
+      heroClimate.textContent = `${tSign}${temp.toFixed(1)}°C • ${hum.toFixed(0)}%`;
+    }
+
+    const mobEspValues = document.getElementById("mobEspValues");
+    if (mobEspValues) {
+      mobEspValues.innerHTML = `<span>Темп: ${tSign}${temp.toFixed(1)}°C</span> • <span>PM2.5: ${pm25.toFixed(1)}</span>`;
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. СЫРОЙ JSON-ПАКЕТ
+    // -----------------------------------------------------------------------
+    const jsonPre = document.getElementById("esp32JsonContent");
+    if (jsonPre) {
+      jsonPre.textContent = JSON.stringify(data, null, 2);
+    }
+
+    updateTimeBadge(data.created_at);
+    updateStationConnectionState();
+  }
+
+  // ==========================================
+  // ЗАГРУЗКА ДАННЫХ ИЗ SUPABASE
+  // ==========================================
+  async function loadSensorData() {
+    if (isLoading) return;
+    isLoading = true;
+
+    try {
+      if (!SUPABASE_KEY.startsWith("sb_publishable_")) {
+        throw new Error("Не указан Supabase Publishable key");
+      }
+
+      const url =
+        SUPABASE_URL +
+        "/rest/v1/sensor_data" +
+        "?select=id,temperature,humidity,pm25,pm10,created_at" +
+        "&order=created_at.desc" +
+        "&limit=1";
+
+      const response = await fetch(url, {
+        method: "GET",
+        headers: {
+          apikey: SUPABASE_KEY
+        },
+        cache: "no-store"
+      });
+
+      if (!response.ok) {
+        throw new Error("HTTP error: " + response.status);
+      }
+
+      const rows = await response.json();
+
+      if (!Array.isArray(rows)) {
+        throw new Error("Invalid response format");
+      }
+
+      if (rows.length === 0) {
+        lastMeasurement = null;
+        connectionError = false;
+        updateStationConnectionState();
+        return;
+      }
+
+      const data = rows[0];
+      const required = ["temperature", "humidity", "pm25", "pm10"];
+      const valid = required.every(
+        (key) => typeof data[key] === "number" && Number.isFinite(data[key])
+      );
+
+      if (!valid) {
+        throw new Error("Invalid sensor values");
+      }
+
+      lastMeasurement = data;
+      connectionError = false;
+
+      if (!isSimulatingPhoto) {
+        renderMeasurement(data);
+      }
+      console.log("ESP32: данные успешно получены из Supabase", data);
+    } catch (error) {
+      connectionError = true;
+      console.error("ESP32 Supabase error:", error);
+      updateStationConnectionState();
+    } finally {
+      isLoading = false;
+    }
+  }
+
+  // ==========================================
+  // КНОПКИ УПРАВЛЕНИЯ СТАНЦИЕЙ
+  // ==========================================
+  document.getElementById("esp32RefreshBtn")?.addEventListener("click", () => {
+    const btn = document.getElementById("esp32RefreshBtn");
+    btn?.classList.add("rotating");
+    loadSensorData().finally(() => {
+      setTimeout(() => btn?.classList.remove("rotating"), 600);
+      window.showToast("✓ Показания станции обновлены из Supabase!");
+    });
+  });
+
+  document.getElementById("esp32JsonToggleBtn")?.addEventListener("click", () => {
+    const box = document.getElementById("esp32JsonBox");
+    if (box) {
+      box.hidden = !box.hidden;
+    }
+  });
+
+  // Симуляция пакета (для тестирования)
+  document.getElementById("simulatePacketBtn")?.addEventListener("click", () => {
+    if (!lastMeasurement) {
+      lastMeasurement = {
+        id: 999,
+        temperature: 9.5,
+        humidity: 80,
+        pm25: 25.9,
+        pm10: 36.6,
+        created_at: new Date().toISOString()
+      };
+    }
+    const jitter = (Math.random() * 8 - 4).toFixed(1);
+    lastMeasurement.pm25 = Math.max(4, +(lastMeasurement.pm25 + parseFloat(jitter)).toFixed(1));
+    lastMeasurement.pm10 = Math.max(10, +(lastMeasurement.pm10 + parseFloat(jitter) * 1.3).toFixed(1));
+    lastMeasurement.temperature = +(lastMeasurement.temperature + (Math.random() * 1 - 0.5)).toFixed(1);
+    lastMeasurement.created_at = new Date().toISOString();
+    renderMeasurement(lastMeasurement);
+    window.showToast("✓ Симулирован тестовый пакет с датчика ESP32!");
+  });
+
+  // ------------------------------------------
+  // Переключатели тест-симуляции фото-состояний сенсора
+  // ------------------------------------------
+  function setActiveStcBtn(btnId) {
+    document.querySelectorAll(".stc-btn").forEach((b) => b.classList.remove("active"));
+    document.getElementById(btnId)?.classList.add("active");
+  }
+
+  document.getElementById("stcLiveBtn")?.addEventListener("click", () => {
+    isSimulatingPhoto = false;
+    setActiveStcBtn("stcLiveBtn");
+    if (lastMeasurement) {
+      renderMeasurement(lastMeasurement);
+    } else {
+      loadSensorData();
+    }
+    window.showToast("📡 Возврат к реальному потоку датчика ESP32");
+  });
+
+  document.getElementById("stcNormBtn")?.addEventListener("click", () => {
+    isSimulatingPhoto = true;
+    setActiveStcBtn("stcNormBtn");
+    renderMeasurement({
+      id: 991,
+      temperature: 16.5,
+      humidity: 45,
+      pm25: 8.4,
+      pm10: 18.2,
+      created_at: new Date().toISOString()
+    });
+    window.showToast("🟢 Тест: Фото-индикатор переключён на Чистую Норму (Ала-Тоо)");
+  });
+
+  document.getElementById("stcModBtn")?.addEventListener("click", () => {
+    isSimulatingPhoto = true;
+    setActiveStcBtn("stcModBtn");
+    renderMeasurement({
+      id: 992,
+      temperature: 12.0,
+      humidity: 62,
+      pm25: 32.5,
+      pm10: 56.4,
+      created_at: new Date().toISOString()
+    });
+    window.showToast("🟡 Тест: Фото-индикатор переключён на Умеренную городскую дымку");
+  });
+
+  document.getElementById("stcDangerBtn")?.addEventListener("click", () => {
+    isSimulatingPhoto = true;
+    setActiveStcBtn("stcDangerBtn");
+    renderMeasurement({
+      id: 993,
+      temperature: -3.8,
+      humidity: 84,
+      pm25: 148.5,
+      pm10: 195.0,
+      created_at: new Date().toISOString()
+    });
+    window.showToast("🔴 Тест: Фото-индикатор переключён на Опасный Зимний Смог!");
+  });
+
+  // ==========================================
+  // МОБИЛЬНОЕ МЕНЮ И ШТОРКА (DRAWER)
+  // ==========================================
+  const mobileMenuToggle = document.getElementById("mobileMenuToggle");
+  const closeMobileNavBtn = document.getElementById("closeMobileNavBtn");
+  const mobileNavDrawer = document.getElementById("mobileNavDrawer");
+  const mobileNavBackdrop = document.getElementById("mobileNavBackdrop");
+  const mobAdminBtn = document.getElementById("mobAdminBtn");
+
+  function openMobileDrawer() {
+    mobileNavDrawer?.classList.add("active");
+    mobileNavBackdrop?.classList.add("active");
+    document.body.style.overflow = "hidden";
+  }
+
+  function closeMobileDrawer() {
+    mobileNavDrawer?.classList.remove("active");
+    mobileNavBackdrop?.classList.remove("active");
+    document.body.style.overflow = "";
+  }
+
+  mobileMenuToggle?.addEventListener("click", openMobileDrawer);
+  closeMobileNavBtn?.addEventListener("click", closeMobileDrawer);
+  mobileNavBackdrop?.addEventListener("click", closeMobileDrawer);
+
+  document.querySelectorAll(".mobile-drawer-links .mob-link").forEach((link) => {
+    link.addEventListener("click", closeMobileDrawer);
+  });
+
+  mobAdminBtn?.addEventListener("click", () => {
+    closeMobileDrawer();
+    const adminModal = document.getElementById("adminModal");
+    if (adminModal) adminModal.hidden = false;
+  });
+
+  // Синхронизация нижней панели навигации при скролле
+  const bottomBarLinks = document.querySelectorAll(".mobile-bottom-bar .mob-bar-item");
+  const sections = document.querySelectorAll("section[id]");
+  window.addEventListener("scroll", () => {
+    const scrollY = window.scrollY + 160;
+    sections.forEach((sec) => {
+      const top = sec.offsetTop;
+      const height = sec.offsetHeight;
+      const id = sec.getAttribute("id");
+      if (scrollY >= top && scrollY < top + height) {
+        bottomBarLinks.forEach((link) => {
+          link.classList.toggle("active", link.dataset.target === id);
+        });
+        document.querySelectorAll(".mobile-drawer-links .mob-link").forEach((link) => {
+          link.classList.toggle("active", link.dataset.section === id);
+        });
+      }
+    });
+  });
+
+  // ==========================================
+  // СТАРТ МОНИТОРИНГА
+  // ==========================================
+  function startMonitoring() {
+    loadSensorData();
+
+    setInterval(() => {
+      loadSensorData();
+      updateStationConnectionState();
+    }, UPDATE_INTERVAL);
+
+    // Секундный таймер для относительного времени ("только что", "30 сек назад")
+    setInterval(() => {
+      if (lastMeasurement) {
+        updateTimeBadge(lastMeasurement.created_at);
+      }
+    }, 5000);
+
+    console.log("TAZA ABA: ESP32 monitoring active via Supabase");
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startMonitoring);
+  } else {
+    startMonitoring();
+  }
+})();
